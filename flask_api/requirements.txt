@@ -1,8 +1,8 @@
-flask>=2.3.0
-flask-cors>=4.0.0
-transformers>=4.49.0
-torch>=2.2.0
-pillow>=10.0.0
-safetensors>=0.4.0
-gunicorn>=21.2.0
-Werkzeug>=2.3.0
+flask
+flask-cors
+transformers
+pillow
+safetensors
+gunicorn
+Werkzeug
+torch --index-url https://download.pytorch.org/whl/cpu
