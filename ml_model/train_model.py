@@ -17,6 +17,8 @@ Usage:
 """
 
 import os
+os.environ.setdefault("MPLCONFIGDIR", os.path.join(os.getcwd(), "model", "mpl_cache"))
+
 import numpy as np
 import tensorflow as tf
 from tensorflow import keras
@@ -41,6 +43,24 @@ MODEL_SAVE_PATH = "model/fake_image_model.h5"
 HISTORY_SAVE_PATH = "model/training_history.json"
 
 os.makedirs("model", exist_ok=True)
+os.makedirs(os.environ["MPLCONFIGDIR"], exist_ok=True)
+
+def count_images(directory):
+    allowed_exts = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tiff"}
+    total = 0
+    for root, _dirs, files in os.walk(directory):
+        total += sum(1 for name in files if os.path.splitext(name)[1].lower() in allowed_exts)
+    return total
+
+if count_images(TRAIN_DIR) == 0 or count_images(VAL_DIR) == 0:
+    raise SystemExit(
+        "Dataset is empty. Add images under:\n"
+        "  ml_model/dataset/train/real\n"
+        "  ml_model/dataset/train/fake\n"
+        "  ml_model/dataset/validation/real\n"
+        "  ml_model/dataset/validation/fake\n"
+        "Then run: python train_model.py"
+    )
 
 # ─── Data Augmentation & Generators ───────────────────────────────────────────
 train_datagen = ImageDataGenerator(
@@ -205,7 +225,6 @@ axes[1].grid(True)
 
 plt.tight_layout()
 plt.savefig("model/training_curves.png", dpi=150)
-plt.show()
 print("Training curves saved to model/training_curves.png")
 
 # ─── Evaluate on Validation Set ───────────────────────────────────────────────

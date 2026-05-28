@@ -1,29 +1,21 @@
 """
-Flask API — Fake Image Detection Model Inference
-=================================================
-Endpoint: POST /predict
-Input   : multipart/form-data with field "image"
-Output  : { "prediction": "FAKE"|"REAL", "confidence": 0.xx }
+Flask API - Hugging Face fake image detection inference.
 
-Run:
-    python app.py
-or production:
-    gunicorn -w 2 -b 0.0.0.0:5001 app:app
+Endpoint: POST /predict
+Input: multipart/form-data with field "image"
+Output: { "prediction": "FAKE"|"REAL", "confidence": 0.xx }
 """
 
-import os
 import io
-import sys
 import logging
+import os
+import sys
 
-import numpy as np
-import cv2
-from flask import Flask, request, jsonify
+from flask import Flask, jsonify, request
 from flask_cors import CORS
-import tensorflow as tf
+from PIL import Image, UnidentifiedImageError
 from werkzeug.utils import secure_filename
 
-# ─── Logging ──────────────────────────────────────────────────────────────────
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
@@ -31,144 +23,145 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# ─── Config ───────────────────────────────────────────────────────────────────
-IMG_HEIGHT   = 128
-IMG_WIDTH    = 128
-MODEL_PATH   = os.path.join(os.path.dirname(__file__), "..", "ml_model", "model", "fake_image_model.h5")
+HF_MODEL_ID = os.environ.get("HF_MODEL_ID", "king1oo1/deepfake-model")
 ALLOWED_EXTS = {"png", "jpg", "jpeg", "webp", "bmp", "tiff"}
-MAX_FILE_MB  = 10
+MAX_FILE_MB = 10
 
-# ─── App Setup ────────────────────────────────────────────────────────────────
 app = Flask(__name__)
 CORS(app, origins=["http://localhost:5173", "http://localhost:3000"])
 app.config["MAX_CONTENT_LENGTH"] = MAX_FILE_MB * 1024 * 1024
 
-# ─── Load Model ───────────────────────────────────────────────────────────────
-model = None
+classifier = None
+model_error = None
+
 
 def load_model():
-    global model
-    if not os.path.exists(MODEL_PATH):
-        logger.warning(
-            f"Model not found at {MODEL_PATH}. "
-            "The /predict endpoint will return a demo response until the model is trained."
-        )
-        return
-    logger.info(f"Loading model from {MODEL_PATH} …")
-    model = tf.keras.models.load_model(MODEL_PATH)
-    logger.info("Model loaded successfully.")
+    global classifier, model_error
+    try:
+        from transformers import pipeline
+
+        logger.info("Loading Hugging Face model: %s", HF_MODEL_ID)
+        classifier = pipeline("image-classification", model=HF_MODEL_ID)
+        model_error = None
+        logger.info("Hugging Face model loaded successfully.")
+    except Exception as exc:
+        classifier = None
+        model_error = str(exc)
+        logger.exception("Failed to load Hugging Face model.")
+
 
 load_model()
 
-# ─── Helpers ──────────────────────────────────────────────────────────────────
+
 def allowed_file(filename: str) -> bool:
     return "." in filename and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXTS
 
-def preprocess_image(file_bytes: bytes) -> np.ndarray:
-    """Decode bytes → RGB → resize → normalize → batch dim."""
-    nparr = np.frombuffer(file_bytes, np.uint8)
-    img   = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
-    if img is None:
-        raise ValueError("Could not decode image. Ensure it is a valid image file.")
-    img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-    img = cv2.resize(img, (IMG_WIDTH, IMG_HEIGHT))
-    img = img.astype(np.float32) / 255.0
-    img = np.expand_dims(img, axis=0)
-    return img
 
-# ─── Routes ───────────────────────────────────────────────────────────────────
+def decode_image(file_bytes: bytes) -> Image.Image:
+    try:
+        image = Image.open(io.BytesIO(file_bytes))
+        return image.convert("RGB")
+    except UnidentifiedImageError as exc:
+        raise ValueError("Could not decode image. Ensure it is a valid image file.") from exc
+
+
+def normalize_label(label: str) -> str:
+    text = label.lower()
+    if "fake" in text or "deepfake" in text or "generated" in text or "ai" in text:
+        return "FAKE"
+    if "real" in text or "authentic" in text or "human" in text:
+        return "REAL"
+    return "FAKE" if "1" in text else "REAL"
+
+
 @app.route("/health", methods=["GET"])
 def health():
-    return jsonify({
-        "status": "ok",
-        "model_loaded": model is not None,
-        "model_path": MODEL_PATH,
-    })
+    return jsonify(
+        {
+            "status": "ok",
+            "model_loaded": classifier is not None,
+            "model_provider": "huggingface",
+            "model_id": HF_MODEL_ID,
+            "model_error": model_error,
+        }
+    )
+
 
 @app.route("/predict", methods=["POST"])
 def predict():
-    # ── 1. Validate request ──────────────────────────────────────────────────
+    if classifier is None:
+        return (
+            jsonify(
+                {
+                    "error": "Hugging Face model is not loaded.",
+                    "details": model_error,
+                    "model_id": HF_MODEL_ID,
+                }
+            ),
+            503,
+        )
+
     if "image" not in request.files:
         return jsonify({"error": "No image field in request. Send file as 'image'."}), 400
 
     file = request.files["image"]
-
     if file.filename == "":
         return jsonify({"error": "No file selected."}), 400
 
     if not allowed_file(file.filename):
-        return jsonify({
-            "error": f"Unsupported file type. Allowed: {', '.join(ALLOWED_EXTS)}"
-        }), 400
+        return jsonify({"error": f"Unsupported file type. Allowed: {', '.join(sorted(ALLOWED_EXTS))}"}), 400
 
-    # ── 2. Read bytes ────────────────────────────────────────────────────────
     try:
-        file_bytes = file.read()
-    except Exception as e:
-        logger.error(f"Failed to read file: {e}")
+        image = decode_image(file.read())
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        logger.error("Failed to read uploaded file: %s", exc)
         return jsonify({"error": "Failed to read uploaded file."}), 500
 
-    # ── 3. Demo response when model is not yet trained ───────────────────────
-    if model is None:
-        import random
-        score = random.uniform(0.1, 0.95)
-        demo_prediction = "FAKE" if score < 0.5 else "REAL"
-        demo_confidence = round(1.0 - score if score < 0.5 else score, 4)
-        logger.warning("Returning DEMO prediction — model not loaded.")
-        return jsonify({
-            "prediction": demo_prediction,
-            "confidence": demo_confidence,
-            "demo": True,
-            "message": "Model not trained yet. This is a demo response.",
-        })
-
-    # ── 4. Preprocess ────────────────────────────────────────────────────────
     try:
-        img_array = preprocess_image(file_bytes)
-    except ValueError as e:
-        return jsonify({"error": str(e)}), 400
-    except Exception as e:
-        logger.error(f"Preprocessing error: {e}")
-        return jsonify({"error": "Image preprocessing failed."}), 500
+        results = classifier(image)
+    except Exception as exc:
+        logger.exception("Inference error.")
+        return jsonify({"error": "Model inference failed.", "details": str(exc)}), 500
 
-    # ── 5. Inference ─────────────────────────────────────────────────────────
-    try:
-        raw_score = float(model.predict(img_array, verbose=0)[0][0])
-    except Exception as e:
-        logger.error(f"Inference error: {e}")
-        return jsonify({"error": "Model inference failed."}), 500
-
-    # ── 6. Interpret results ─────────────────────────────────────────────────
-    if raw_score >= 0.5:
-        label      = "REAL"
-        confidence = round(raw_score, 4)
-    else:
-        label      = "FAKE"
-        confidence = round(1.0 - raw_score, 4)
+    best = max(results, key=lambda item: item["score"])
+    prediction = normalize_label(best["label"])
+    confidence = round(float(best["score"]), 4)
 
     logger.info(
-        f"Prediction: {label} | Confidence: {confidence:.4f} | "
-        f"File: {secure_filename(file.filename)}"
+        "Prediction: %s | Confidence: %.4f | Raw label: %s | File: %s",
+        prediction,
+        confidence,
+        best["label"],
+        secure_filename(file.filename),
     )
 
-    return jsonify({
-        "prediction": label,
-        "confidence": confidence,
-        "raw_score": round(raw_score, 4),
-    })
+    return jsonify(
+        {
+            "prediction": prediction,
+            "confidence": confidence,
+            "raw_label": best["label"],
+            "scores": [
+                {"label": item["label"], "score": round(float(item["score"]), 4)}
+                for item in results
+            ],
+            "model_id": HF_MODEL_ID,
+        }
+    )
 
 
 @app.errorhandler(413)
-def too_large(e):
+def too_large(_error):
     return jsonify({"error": f"File too large. Maximum size is {MAX_FILE_MB} MB."}), 413
 
+
 @app.errorhandler(500)
-def server_error(e):
+def server_error(_error):
     return jsonify({"error": "Internal server error."}), 500
 
 
-# ─── Main ─────────────────────────────────────────────────────────────────────
 if __name__ == "__main__":
     port = int(os.environ.get("FLASK_PORT", 5001))
-    logger.info(f"Starting Flask API on port {port} …")
+    logger.info("Starting Flask API on port %s", port)
     app.run(host="0.0.0.0", port=port, debug=False)
