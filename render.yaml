@@ -1,6 +1,57 @@
 services:
   - type: web
-    name: fake-image-detection
-    env: python
+    name: fake-image-ml-api
+    runtime: python
+    rootDir: flask_api
+    plan: starter
     buildCommand: pip install -r requirements.txt
-    startCommand: gunicorn app:app
+    startCommand: gunicorn app:app --bind 0.0.0.0:$PORT --timeout 180
+    healthCheckPath: /health
+    envVars:
+      - key: HF_MODEL_ID
+        value: king1oo1/deepfake-model
+      - key: CORS_ORIGINS
+        sync: false
+
+  - type: web
+    name: fake-image-backend
+    runtime: node
+    rootDir: server
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: USE_MEMORY_DB
+        value: "false"
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_EXPIRES_IN
+        value: 7d
+      - key: MAX_FILE_SIZE_MB
+        value: "10"
+      - key: FLASK_API_HOSTPORT
+        fromService:
+          type: web
+          name: fake-image-ml-api
+          property: hostport
+      - key: CLIENT_URLS
+        sync: false
+      - key: MONGO_URI
+        sync: false
+
+  - type: web
+    name: fake-image-frontend
+    runtime: static
+    rootDir: client
+    buildCommand: npm install && npm run build
+    staticPublishPath: dist
+    envVars:
+      - key: VITE_API_BASE_URL
+        sync: false
+    routes:
+      - type: rewrite
+        source: "/*"
+        destination: /index.html

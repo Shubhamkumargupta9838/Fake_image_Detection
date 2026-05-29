@@ -28,7 +28,17 @@ ALLOWED_EXTS = {"png", "jpg", "jpeg", "webp", "bmp", "tiff"}
 MAX_FILE_MB = 10
 
 app = Flask(__name__)
-CORS(app, origins=["http://localhost:5173", "http://localhost:3000"])
+CORS(
+    app,
+    origins=[
+        origin.strip()
+        for origin in os.environ.get(
+            "CORS_ORIGINS",
+            "http://localhost:5173,http://localhost:3000",
+        ).split(",")
+        if origin.strip()
+    ],
+)
 app.config["MAX_CONTENT_LENGTH"] = MAX_FILE_MB * 1024 * 1024
 
 classifier = None

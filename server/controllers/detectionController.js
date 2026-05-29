@@ -6,6 +6,11 @@ const Detection = require("../models/Detection");
 const memoryStore = require("../utils/memoryStore");
 
 const useMemoryDb = () => process.env.USE_MEMORY_DB === "true";
+const getFlaskApiUrl = () => {
+  if (process.env.FLASK_API_URL) return process.env.FLASK_API_URL;
+  if (process.env.FLASK_API_HOSTPORT) return `http://${process.env.FLASK_API_HOSTPORT}`;
+  return "http://localhost:5001";
+};
 const withUser = (detection) => ({
   ...detection,
   user: memoryStore.publicUser(
@@ -33,7 +38,7 @@ const analyzeImage = async (req, res) => {
     });
 
     const flaskResponse = await axios.post(
-      `${process.env.FLASK_API_URL}/predict`,
+      `${getFlaskApiUrl()}/predict`,
       formData,
       {
         headers: { ...formData.getHeaders() },
